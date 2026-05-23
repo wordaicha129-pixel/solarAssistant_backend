@@ -1,0 +1,16 @@
+fastapi
+uvicorn
+python-dotenv
+
+langchain==0.3.7
+langchain-community==0.3.7
+langchain-core==0.3.17
+langchain-huggingface==0.1.2
+langchain-groq
+
+sentence-transformers
+faiss-cpu
+
+reportlab
+requests
+pydantic
