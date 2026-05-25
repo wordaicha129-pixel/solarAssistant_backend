@@ -7,10 +7,35 @@ langchain-community==0.3.7
 langchain-core==0.3.17
 langchain-huggingface==0.1.2
 langchain-groq
+langchain-openai==0.1.6
 
 sentence-transformers
 faiss-cpu
+tiktoken
+pypdf
+scikit-learn
 
 reportlab
+fpdf2
+
 requests
+httpx
+
 pydantic
+pydantic-settings
+
+sqlalchemy
+alembic
+psycopg2-binary
+
+pandas
+numpy
+
+python-multipart
+python-jose[cryptography]
+passlib[bcrypt]
+aiofiles
+email-validator
+
+pytest
+pytest-asyncio

@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Python
 __pycache__/
 *.pyc
@@ -19,3 +20,45 @@ faiss_index/
 
 # Logs
 *.log
+=======
+# Environment variables
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Virtual environment
+venv/
+env/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Database
+*.db
+*.sqlite3
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# RAG vector store
+vector_store/
+
+# Pytest cache
+.pytest_cache/
+
+# Build files
+dist/
+build/
+*.egg-info/
+>>>>>>> siham/main
