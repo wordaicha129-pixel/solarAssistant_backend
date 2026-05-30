@@ -1,4 +1,4 @@
-# FAQ Photovoltaïque
+ # FAQ Photovoltaïque
 
 ## Qu'est-ce qu'un système photovoltaïque ?
 

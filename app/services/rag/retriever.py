@@ -1,48 +1,38 @@
-from app.services.rag.vector_store import SimpleVectorStore
 
+# =========================================
+# app/services/rag/retriever.py
+# =========================================
 
-class RAGRetriever:
-    def __init__(self):
-        self.vector_store = SimpleVectorStore()
+from langchain_community.vectorstores import (
+    FAISS
+)
 
-    def build_index(self) -> dict:
-        return self.vector_store.build()
+from app.services.rag.embeddings import (
+    get_embeddings
+)
 
-    def retrieve(self, query: str, top_k: int = 4) -> dict:
-        results = self.vector_store.search(query=query, top_k=top_k)
+DB_PATH = "faiss_index"
 
-        context = self._build_context(results)
-        sources = self._extract_sources(results)
+# =========================================
+# RETRIEVER
+# =========================================
 
-        return {
-            "context": context,
-            "sources": sources,
-            "results": results
-        }
+def get_retriever():
 
-    def retrieve_context_only(self, query: str, top_k: int = 4) -> str:
-        result = self.retrieve(query=query, top_k=top_k)
-        return result["context"]
+    embeddings = get_embeddings()
 
-    def _build_context(self, results: list[dict]) -> str:
-        if not results:
-            return ""
+    db = FAISS.load_local(
 
-        context_parts = []
+        DB_PATH,
 
-        for index, result in enumerate(results, start=1):
-            context_parts.append(
-                f"[Document {index} - {result['source']}]\n{result['content']}"
-            )
+        embeddings,
 
-        return "\n\n".join(context_parts)
+        allow_dangerous_deserialization=True
+    )
 
-    def _extract_sources(self, results: list[dict]) -> list[str]:
-        sources = []
+    retriever = db.as_retriever(
 
-        for result in results:
-            source = result["source"]
-            if source not in sources:
-                sources.append(source)
+        search_kwargs={"k": 3}
+    )
 
-        return sources
+    return retriever

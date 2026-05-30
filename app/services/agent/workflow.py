@@ -1,172 +1,173 @@
-from app.services.agent.decision_engine import DecisionEngine
-from app.services.agent.tool_registry import ToolRegistry
+# app/services/agent/workflow.py
+
+from app.services.calculation.calculation_service import CalculationService
+from app.services.llm.llm_service import LLMService
 
 
 class AgentWorkflow:
+
     def __init__(self, db=None):
+
         self.db = db
-        self.decision_engine = DecisionEngine()
-        self.tool_registry = ToolRegistry(db=db)
+
+        self.calculation_service = CalculationService(db)
+
+        self.llm_service = LLMService(db)
 
     def run(
         self,
         user_message: str,
-        user_inputs: dict | None = None,
-        token: str | None = None
-    ) -> dict:
-        user_inputs = user_inputs or {}
+        user_inputs=None,
+        token=None
+    ):
 
-        decision = self.decision_engine.decide(
-            user_message=user_message,
-            user_inputs=user_inputs
-        )
+        message = user_message.lower()
 
-        tool_name = decision.get("tool_name")
+        # =========================================
+        # ANALYSE PHOTOVOLTAIQUE
+        # =========================================
 
-        if tool_name is None:
+        if (
+            "analyse" in message
+            or "dimensionnement" in message
+            or "installation" in message
+            or "solaire" in message
+            or "photovoltaïque" in message
+            or "panneaux" in message
+        ):
+
+            calc = self.calculation_service.calculate_complete_system(
+                user_inputs
+            )
+
+            solar = calc["solar_data"]
+
+            panels = calc["panels"]
+
+            battery = calc["battery"]
+
+            inverter = calc["inverter"]
+
+            roi = calc["roi"]
+
+            cost = calc["cost"]
+
+            battery_needed = battery["battery_needed"]
+
+            installation_type = user_inputs.installation_type
+
+            prompt = f"""
+Tu es un expert photovoltaïque marocain.
+
+IMPORTANT :
+
+Tu dois répondre uniquement avec les données calculées.
+
+Ville : {user_inputs.city}
+
+Installation : {installation_type}
+
+Panneaux : {panels['panel_count']}
+
+Puissance : {panels['total_power_kwp']} kWc
+
+Production : {panels['estimated_daily_production_kwh']} kWh/j
+
+ROI : {roi['roi_years']} ans
+
+Budget : {cost['total_cost']} DH
+
+Inclinaison : {solar['optimal_tilt']}°
+
+Batterie nécessaire : {battery_needed}
+
+Capacité batterie : {battery['required_capacity_kwh']} kWh
+
+Onduleur : {inverter['recommended_power_kw']} kW
+
+Si le système est sans batterie :
+- ne jamais afficher batterie
+- ne jamais parler batterie
+
+Si hybride :
+- expliquer les avantages hybrides
+
+Réponds professionnellement.
+"""
+
+            ai_response = self.llm_service._call_llm(prompt)
+
+            results = {
+
+                "ville": user_inputs.city,
+
+                "system_type": installation_type,
+
+                "panneaux": f"{panels['panel_count']} panneaux",
+
+                "panel_type": "Monocristallin",
+
+                "power": f"{round(panels['total_power_kwp'], 2)} kWc",
+
+                "battery": (
+                    f"{round(battery['required_capacity_kwh'],1)} kWh"
+                    if battery_needed
+                    else None
+                ),
+
+                "battery_type": (
+                    "LiFePO4"
+                    if battery_needed
+                    else None
+                ),
+
+                "battery_count": (
+                    round(
+                        battery['required_capacity_kwh'] / 5
+                    )
+                    if battery_needed
+                    else 0
+                ),
+
+                "inverter": f"{round(inverter['recommended_power_kw'],1)} kW",
+
+                "production": f"{round(panels['estimated_daily_production_kwh'],1)} kWh/j",
+
+                "roi": f"{round(roi['roi_years'],1)} ans",
+
+                "cout": f"{round(cost['total_cost'])} DH",
+
+                "inclinaison": f"{solar['optimal_tilt']}°",
+
+                "orientation": "Sud",
+
+                "irradiation": f"{solar['ghi']} kWh/m²",
+
+                "installation": installation_type
+            }
+
             return {
+
                 "success": True,
-                "action": decision["action"],
-                "message": self._general_message(),
-                "decision": decision,
-                "tools_used": [],
-                "result": None,
-                "recommendations": self._general_recommendations()
+
+                "message": ai_response,
+
+                "results": results,
+
+                "raw_data": calc
             }
 
-        execution = self.tool_registry.execute(
-            tool_name=tool_name,
-            parameters=user_inputs,
-            token=token
-        )
+        # =========================================
+        # CHAT NORMAL
+        # =========================================
 
-        if not execution["success"]:
-            return {
-                "success": False,
-                "action": decision["action"],
-                "message": "L'agent a identifié l'action à faire, mais l'exécution a échoué.",
-                "decision": decision,
-                "tools_used": [tool_name],
-                "result": None,
-                "error": execution["error"],
-                "recommendations": self._missing_data_recommendations(tool_name)
-            }
-
-        recommendations = self._build_recommendations(
-            action=decision["action"],
-            result=execution["result"]
+        response = self.llm_service.generate_response(
+            request=user_inputs
         )
 
         return {
+
             "success": True,
-            "action": decision["action"],
-            "message": self._build_success_message(decision["action"]),
-            "decision": decision,
-            "tools_used": [tool_name],
-            "result": execution["result"],
-            "recommendations": recommendations
+
+            "message": response["response"]
         }
-
-    def execute_tool(
-        self,
-        tool_name: str,
-        parameters: dict,
-        token: str | None = None
-    ) -> dict:
-        return self.tool_registry.execute(
-            tool_name=tool_name,
-            parameters=parameters,
-            token=token
-        )
-
-    def list_tools(self) -> list[dict]:
-        return self.tool_registry.list_tools()
-
-    def _build_success_message(self, action: str) -> str:
-        messages = {
-            "calculate_pv_system": "Le dimensionnement photovoltaïque a été réalisé avec succès.",
-            "get_solar_data": "Les données solaires ont été récupérées avec succès.",
-            "simulate_system": "La simulation de monitoring a été générée avec succès.",
-            "detect_anomalies": "L'analyse des anomalies a été effectuée avec succès.",
-            "find_stores": "La recherche des magasins proches a été effectuée avec succès.",
-            "calculate_roi": "Le retour sur investissement a été calculé avec succès."
-        }
-
-        return messages.get(action, "L'action demandée a été exécutée avec succès.")
-
-    def _build_recommendations(self, action: str, result: dict | None) -> list[str]:
-        if result is None:
-            return []
-
-        if action == "calculate_pv_system":
-            return [
-                "Vérifier que la surface disponible est suffisante pour les panneaux.",
-                "Comparer plusieurs types de panneaux avant l'achat.",
-                "Adapter la capacité batterie selon le besoin réel d'autonomie.",
-                "Vérifier la compatibilité entre panneaux, batterie et onduleur."
-            ]
-
-        if action == "get_solar_data":
-            return [
-                "Utiliser les coordonnées exactes pour un résultat plus précis.",
-                "Comparer les données solaires de plusieurs mois si possible."
-            ]
-
-        if action == "simulate_system":
-            return [
-                "Analyser les pics de consommation.",
-                "Surveiller le niveau de batterie pendant les périodes de faible production.",
-                "Tester plusieurs scénarios : normal, panne, surcharge et météo défavorable."
-            ]
-
-        if action == "detect_anomalies":
-            return [
-                "Vérifier les panneaux si la production baisse fortement.",
-                "Contrôler la batterie si son niveau devient instable.",
-                "Analyser la météo avant de conclure à une panne matérielle."
-            ]
-
-        if action == "find_stores":
-            return [
-                "Comparer les prix entre magasins physiques et sites e-commerce.",
-                "Vérifier la garantie des équipements.",
-                "Vérifier la disponibilité des panneaux, batteries et onduleurs."
-            ]
-
-        if action == "calculate_roi":
-            return [
-                "Comparer le ROI avec et sans batterie.",
-                "Prendre en compte les coûts de maintenance.",
-                "Vérifier le prix local de l'électricité."
-            ]
-
-        return []
-
-    def _missing_data_recommendations(self, tool_name: str) -> list[str]:
-        tool = self.tool_registry.get_tool(tool_name)
-
-        if tool is None:
-            return ["Vérifier le nom de l'outil demandé."]
-
-        required_parameters = tool["required_parameters"]
-
-        if not required_parameters:
-            return ["Vérifier les données envoyées à l'agent."]
-
-        return [
-            "Veuillez fournir les informations suivantes : "
-            + ", ".join(required_parameters)
-        ]
-
-    def _general_message(self) -> str:
-        return (
-            "Je peux vous aider à dimensionner une installation photovoltaïque, "
-            "simuler son fonctionnement, détecter des anomalies ou rechercher des fournisseurs."
-        )
-
-    def _general_recommendations(self) -> list[str]:
-        return [
-            "Pour un dimensionnement, fournissez la consommation journalière, la surface disponible et la localisation.",
-            "Pour le monitoring, fournissez la puissance installée, la consommation et la capacité batterie.",
-            "Pour les magasins, fournissez la latitude et la longitude."
-        ]

@@ -1,322 +1,652 @@
+# app/services/calculation/calculation_service.py
+
 import math
+import pandas as pd
+from pathlib import Path
 
-from sqlalchemy.orm import Session
+BASE_DIR = Path(__file__).resolve().parents[3]
 
-from app.models.simulation_result import SimulationResult
-from app.schemas.calculation import (
-    BatteryEstimationRequest,
-    CableSizingRequest,
-    CableSizingResponse,
-    CalculationRequest,
-    CostEstimationRequest,
-    InverterEstimationRequest,
-    PanelEstimationRequest,
-    ROIRequest,
+INSTALLATION_CSV = BASE_DIR / "data/materials/installation_costs.csv"
+CO2_CSV = BASE_DIR / "data/materials/co2_factors.csv"
+ELECTRICITY_CSV = BASE_DIR / "data/materials/electricity_prices.csv"
+PANELS_CSV = BASE_DIR / "data/materials/panels.csv"
+BATTERIES_CSV = BASE_DIR / "data/materials/batteries.csv"
+INVERTERS_CSV = BASE_DIR / "data/materials/inverters.csv"
+IRRADIATION_CSV = BASE_DIR / "data/materials/irradiation.csv"
+
+
+
+installation_df = pd.read_csv(INSTALLATION_CSV)
+co2_df = pd.read_csv(CO2_CSV)
+electricity_df = pd.read_csv(ELECTRICITY_CSV)
+panels_df = pd.read_csv(PANELS_CSV)
+batteries_df = pd.read_csv(BATTERIES_CSV)
+inverters_df = pd.read_csv(INVERTERS_CSV)
+irradiation_df = pd.read_csv(IRRADIATION_CSV)
+
+
+def calculate_system(data):
+
+    city = data.city
+    daily_consumption = data.daily_consumption_kwh
+    available_area = data.available_area_m2
+    budget = data.budget
+    orientation = data.orientation
+    installation_type = data.installation_type
+    roof_type = data.roof_type
+
+    # =====================================================
+    # DONNÉES SOLAIRES
+    # =====================================================
+
+    city_row = irradiation_df[
+        irradiation_df["city"].str.lower() == city.lower()
+    ]
+
+    if len(city_row) > 0:
+        irradiation = float(city_row.iloc[0]["irradiation"])
+        tilt_angle = float(city_row.iloc[0]["tilt"])
+    else:
+        irradiation = 5.5
+        tilt_angle = 30
+
+    # =====================================================
+    # FACTEUR ORIENTATION
+    # =====================================================
+
+    orientation_factors = {
+        "Sud": 1.00,
+        "Sud-Est": 0.95,
+        "Sud-Ouest": 0.95,
+        "Est": 0.85,
+        "Ouest": 0.85,
+        "Nord-Est": 0.65,
+        "Nord-Ouest": 0.65,
+        "Nord": 0.50,
+    }
+
+    orientation_factor = orientation_factors.get(
+        orientation,
+        1.0
+    )
+
+    # =====================================================
+    # PANNEAUX
+    # =====================================================
+
+    panels_df["score"] = (
+
+    (panels_df["efficiency"] * 40)
+
+    +
+
+    (panels_df["power_w"] / 100 * 40)
+
+    +
+
+    (10000 / panels_df["price"] * 20)
+
 )
-from app.schemas.solar import SolarDataRequest
-from app.services.calculation.battery_service import BatteryService
-from app.services.calculation.inverter_service import InverterService
-from app.services.calculation.panel_service import PanelService
-from app.services.calculation.pricing_service import PricingService
-from app.services.calculation.roi_service import ROIService
-from app.services.calculation.solar_service import SolarService
-from app.services.calculation.store_recommendation_service import StoreRecommendationService
 
+    selected_panel = (
+        panels_df
+        .sort_values("score", ascending=False)
+        .iloc[0]
+    )
 
-class CalculationService:
-    def __init__(self, db: Session | None = None):
-        self.db = db
-        self.solar_service = SolarService()
-        self.panel_service = PanelService()
-        self.battery_service = BatteryService()
-        self.inverter_service = InverterService()
-        self.pricing_service = PricingService()
-        self.roi_service = ROIService()
-        self.store_service = StoreRecommendationService()
+    panel_model = selected_panel["commercial_name"]
+    panel_power_w = float(selected_panel["power_w"])
+    panel_power_kw = panel_power_w / 1000
+    panel_price = float(selected_panel["price"])
+    panel_area = float(selected_panel["area"])
+    panel_brand = selected_panel["brand"]
+    panel_efficiency = float(selected_panel["efficiency"])
 
-    def calculate_complete_system(
-        self,
-        request: CalculationRequest,
-        token: str | None = None
-    ) -> dict:
-        solar_data = self.solar_service.get_solar_data(
-            SolarDataRequest(
-                city=request.city,
-                latitude=request.latitude,
-                longitude=request.longitude
+    performance_ratio = 0.80
+
+    panel_daily_production = (
+    irradiation
+    * panel_power_kw
+    * performance_ratio
+    * orientation_factor
+)
+
+    panel_count = math.ceil(
+    daily_consumption /
+    panel_daily_production
+)
+
+    total_power_kwp = round(
+    panel_count * panel_power_kw,
+    2
+)
+
+    estimated_daily_production = round(
+    panel_count * panel_daily_production,
+    1
+)
+
+    required_surface = round(
+    panel_count * panel_area,
+    1
+)
+
+    annual_production = round(
+    estimated_daily_production * 365,
+    0
+)
+
+    installed_power = round(
+    (panel_count * panel_power_w) / 1000,
+    2
+)
+
+    # =====================================================
+    # CONTRÔLE SURFACE
+    # =====================================================
+
+    if required_surface > available_area:
+
+        panel_count = max(
+            1,
+            math.floor(
+                available_area / panel_area
             )
         )
 
-        panel_result = self.estimate_panels(
-            PanelEstimationRequest(
-                daily_consumption_kwh=request.daily_consumption_kwh,
-                panel_power_w=450,
-                peak_sun_hours=solar_data.peak_sun_hours,
-                performance_ratio=0.75,
-                shade_factor=request.shade_factor,
-                available_area_m2=request.available_area_m2,
-                panel_area_m2=2.0
-            )
-        )
-
-        battery_result = self.estimate_batteries(
-            BatteryEstimationRequest(
-                daily_consumption_kwh=request.daily_consumption_kwh,
-                autonomy_days=request.autonomy_days,
-                battery_voltage=48,
-                dod=0.8,
-                battery_efficiency=0.9,
-                installation_type=request.installation_type
-            )
-        )
-
-        inverter_result = self.estimate_inverter(
-            InverterEstimationRequest(
-                total_panel_power_kwp=panel_result.total_power_kwp,
-                max_load_kw=None,
-                margin=1.25
-            )
-        )
-
-        battery_count = self._estimate_battery_count(
-            required_capacity_kwh=battery_result.required_capacity_kwh
-        )
-
-        cost_result = self.estimate_cost(
-            CostEstimationRequest(
-                panel_count=panel_result.panel_count,
-                panel_unit_price=1500,
-                battery_count=battery_count,
-                battery_unit_price=3000,
-                inverter_count=1,
-                inverter_unit_price=5000,
-                installation_cost=3000,
-                cable_cost=800 if request.distance_to_load_m else 500,
-                maintenance_cost=0
-            )
-        )
-
-        annual_production = panel_result.estimated_daily_production_kwh * 365
-
-        roi_result = self.calculate_roi(
-            ROIRequest(
-                total_cost=cost_result.total_cost,
-                annual_production_kwh=annual_production,
-                electricity_price=1.5,
-                annual_maintenance_cost=300
-            )
-        )
-
-        cable_result = None
-
-        if request.distance_to_load_m:
-            current_a = self._estimate_current(
-                power_kw=inverter_result.recommended_power_kw,
-                voltage=220
-            )
-
-            cable_result = self.calculate_cable_section(
-                CableSizingRequest(
-                    length_m=request.distance_to_load_m,
-                    current_a=current_a,
-                    voltage_drop_v=6.6,
-                    conductivity=56
-                )
-            )
-
-        recommendations = self._build_recommendations(
-            request=request,
-            panel_result=panel_result,
-            battery_result=battery_result,
-            inverter_result=inverter_result,
-            cost_result=cost_result,
-            roi_result=roi_result,
-            cable_result=cable_result
-        )
-
-        assumptions = [
-            "Puissance panneau utilisée : 450 W.",
-            "Performance ratio utilisé : 0.75.",
-            "Rendement batterie utilisé : 0.9.",
-            "DOD batterie utilisé : 0.8.",
-            "Prix d'électricité utilisé : 1.5 DH/kWh.",
-            "Les résultats sont des estimations pour un projet académique."
-        ]
-
-        result = {
-            "success": True,
-            "message": "Dimensionnement photovoltaïque réalisé avec succès.",
-            "solar_data": solar_data.model_dump(),
-            "panels": panel_result.model_dump(),
-            "battery": battery_result.model_dump(),
-            "inverter": inverter_result.model_dump(),
-            "cost": cost_result.model_dump(),
-            "roi": roi_result.model_dump(),
-            "cable": cable_result.model_dump() if cable_result else None,
-            "stores": [],
-            "recommendations": recommendations,
-            "assumptions": assumptions
-        }
-
-        self._save_simulation_result(request, result)
-
-        return result
-
-    def estimate_panels(self, request: PanelEstimationRequest):
-        return self.panel_service.estimate_panels(request)
-
-    def estimate_batteries(self, request: BatteryEstimationRequest):
-        return self.battery_service.estimate_battery(request)
-
-    def estimate_inverter(self, request: InverterEstimationRequest):
-        return self.inverter_service.estimate_inverter(request)
-
-    def estimate_cost(self, request: CostEstimationRequest):
-        return self.pricing_service.estimate_cost(request)
-
-    def calculate_roi(self, request: ROIRequest):
-        return self.roi_service.calculate_roi(request)
-
-    def calculate_cable_section(self, request: CableSizingRequest) -> CableSizingResponse:
-        section = (
+        total_power_kwp = round(
+            panel_count * panel_power_kw,
             2
-            * request.length_m
-            * request.current_a
-        ) / (
-            request.conductivity
-            * request.voltage_drop_v
         )
 
-        recommended_section = self._nearest_standard_section(section)
-
-        return CableSizingResponse(
-            cable_section_mm2=round(section, 2),
-            recommended_standard_section_mm2=recommended_section
+        estimated_daily_production = round(
+            panel_count * panel_daily_production,
+            1
         )
 
-    def _nearest_standard_section(self, section: float) -> float:
-        standards = [1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95, 120]
+        required_surface = round(
+            panel_count * panel_area,
+            1
+        )
+    annual_production = round(
+    estimated_daily_production * 365,
+    0
+)
+    co2_saved = round(
+    annual_production * 0.7,
+    0
+)
 
-        for standard in standards:
-            if standard >= section:
-                return standard
+    installed_power = round(
+    (panel_count * panel_power_w) / 1000,
+    2
+)
 
-        return standards[-1]
+    # =====================================================
+    # BATTERIES
+    # =====================================================
 
-    def _estimate_battery_count(self, required_capacity_kwh: float) -> int:
-        if required_capacity_kwh <= 0:
-            return 0
+    if installation_type.lower() == "on-grid":
+    
+     battery_count = 0
+     battery_cost = 0
+     battery_price = 0
+     battery_type = "Aucune"
+     battery_capacity_unit = 0
+     required_capacity = 0
+     autonomy_days = 0
+     total_battery_capacity = 0
 
-        default_battery_capacity_kwh = 2.4
+    else:
+        autonomy_days = data.autonomy_days
+        required_capacity = round(
+    daily_consumption
+    * data.autonomy_days
+    * 1.2,
+    1
+)
+        autonomy_days = round(
+            required_capacity /
+            daily_consumption,
+            1
+)
 
-        return math.ceil(required_capacity_kwh / default_battery_capacity_kwh)
+        batteries_df["score"] = (
 
-    def _estimate_current(self, power_kw: float, voltage: float) -> float:
-        return (power_kw * 1000) / voltage
+    batteries_df["capacity_kwh"] * 60
 
-    def _build_recommendations(
-        self,
-        request,
-        panel_result,
-        battery_result,
-        inverter_result,
-        cost_result,
-        roi_result,
-        cable_result
-    ) -> list[str]:
-        recommendations = []
+    +
 
-        if not panel_result.is_area_sufficient:
-            recommendations.append(
-                "La surface disponible semble insuffisante. Il faut choisir des panneaux plus puissants ou réduire la consommation couverte."
+    (10000 / batteries_df["price"] * 40)
+
+)
+
+        selected_battery = (
+            batteries_df
+            .sort_values("score", ascending=False)
+            .iloc[0]
+        )
+
+        battery_capacity_unit = float(
+            selected_battery["capacity_kwh"]
+        )
+
+        battery_price = float(
+            selected_battery["price"]
+        )
+
+        battery_type = (
+            selected_battery["technology"]
+        )
+
+        battery_count = math.ceil(
+            required_capacity /
+            battery_capacity_unit
+        )
+        total_battery_capacity = (
+           battery_count *
+          battery_capacity_unit
+)
+
+        if daily_consumption > 0:
+         autonomy_days = round(
+        total_battery_capacity /
+        daily_consumption,
+        1
+    )
+        else:
+         autonomy_days = 0
+
+        battery_cost = (
+            battery_count *
+            battery_price
+        )
+
+    # =====================================================
+    # ONDULEUR
+    # =====================================================
+
+    inverter_power = round(
+        total_power_kwp * 1.1,
+        2
+    )
+
+    candidate_inverters = inverters_df[
+    (inverters_df["power_w"] >= inverter_power * 1000)
+    &
+    (
+        inverters_df["type"].str.lower()
+        == installation_type.lower()
+    )
+]
+
+    if len(candidate_inverters) > 0:
+
+        selected_inverter = (
+            candidate_inverters
+            .sort_values("price")
+            .iloc[0]
+        )
+
+    else:
+
+        selected_inverter = (
+            inverters_df
+            .sort_values(
+                "power_w",
+                ascending=False
             )
+            .iloc[0]
+        )
 
-        if request.installation_type.lower() == "off-grid" and not battery_result.battery_needed:
-            recommendations.append(
-                "Pour une installation off-grid, une batterie est normalement indispensable."
-            )
+    inverter_model = (
+        selected_inverter["commercial_name"]
+    )
+    inverter_type = selected_inverter["type"]
+    description_map = {
+    "hybride":
+        "Gestion panneaux, batteries et réseau",
 
-        if battery_result.battery_needed:
-            recommendations.append(
-                "La batterie doit être choisie avec une profondeur de décharge adaptée pour augmenter sa durée de vie."
-            )
+    "on-grid":
+        "Injection réseau sans batteries",
 
-        if roi_result.roi_years > 10:
-            recommendations.append(
-                "Le ROI est long. Il est conseillé d'optimiser le coût du matériel ou d'augmenter l'autoconsommation."
-            )
+    "off-grid":
+        "Système autonome avec batteries"
+}
+    inverter_description = description_map.get(
+       inverter_type,
+       "Onduleur photovoltaïque"
+)
 
-        if request.shade_factor < 0.8:
-            recommendations.append(
-                "L'ombrage réduit fortement la production. Il faut éviter les zones proches des arbres ou bâtiments hauts."
-            )
+    inverter_cost = float(
+        selected_inverter["price"]
+    )
 
-        if cable_result:
-            recommendations.append(
-                f"Section câble recommandée : {cable_result.recommended_standard_section_mm2} mm²."
-            )
+    # =====================================================
+    # COÛTS
+    # =====================================================
+
+    panels_cost = (
+        panel_count * panel_price
+    )
+
+    row = installation_df[
+    (installation_df["power_min"] <= total_power_kwp)
+    &
+    (installation_df["power_max"] > total_power_kwp)
+]
+
+    if len(row) > 0:
+
+     cost_per_kw = float(
+        row.iloc[0]["cost_per_kw"]
+    )
+
+    else:
+
+     cost_per_kw = 1800
+
+    installation_cost = round(
+     total_power_kwp * cost_per_kw,
+    0
+)
+    installation_unit_price = installation_cost
+
+    total_cost = (
+        panels_cost
+        + battery_cost
+        + inverter_cost
+        + installation_cost
+    )
+
+    country_row = co2_df[
+    co2_df["country"].str.lower() == "morocco"
+]
+
+    if len(country_row) > 0:
+     co2_factor = float(
+        country_row.iloc[0]["co2_factor"]
+    )
+    else:
+     co2_factor = 0.72
+
+    co2_saved = round(
+    annual_production * co2_factor,
+    0
+)
+
+    # =====================================================
+    # ÉCONOMIES
+    # =====================================================
+
+    price_row = electricity_df[
+    electricity_df["city"].str.lower() == city.lower()
+]
+
+    if len(price_row) > 0:
+     electricity_price = float(
+        price_row.iloc[0]["price_dh_kwh"]
+    )
+    else:
+     electricity_price = 1.58
+
+    monthly_savings = round(
+        estimated_daily_production *
+        electricity_price *
+        30,
+        0
+    )
+
+    yearly_savings = (
+        monthly_savings * 12
+    )
+
+    # =====================================================
+    # ROI
+    # =====================================================
+
+    if yearly_savings > 0:
+
+        roi_years = round(
+            total_cost /
+            yearly_savings,
+            1
+        )
+
+    else:
+
+        roi_years = 0
+
+    # =====================================================
+    # RECOMMANDATIONS
+    # =====================================================
+    surface_insufficient = (
+     required_surface > available_area
+)
+    recommendations = []
+
+    if orientation != "Sud":
 
         recommendations.append(
-            "Comparer plusieurs fournisseurs avant l'achat du matériel."
+            "Orientation Sud recommandée pour maximiser la production."
         )
 
-        return recommendations
 
-    def _save_simulation_result(self, request: CalculationRequest, result: dict) -> None:
-        if self.db is None:
-            return
+    if surface_insufficient:
+         recommendations.append(
+        "Surface disponible insuffisante."
+    )
 
-        try:
-            simulation = SimulationResult(
-                simulation_type="dimensioning",
-                city=request.city,
-                latitude=request.latitude,
-                longitude=request.longitude,
-                daily_consumption_kwh=request.daily_consumption_kwh,
-                available_area_m2=request.available_area_m2,
-                budget=request.budget,
-                autonomy_days=request.autonomy_days,
-                installation_type=request.installation_type,
-                orientation=request.orientation,
-                tilt_angle=request.tilt_angle,
-                shade_factor=request.shade_factor,
-                roof_type=request.roof_type,
-                distance_to_load_m=request.distance_to_load_m,
-                ghi=result["solar_data"].get("ghi"),
-                dni=result["solar_data"].get("dni"),
-                temperature_avg=result["solar_data"].get("temperature_avg"),
-                peak_sun_hours=result["solar_data"].get("peak_sun_hours"),
-                panel_count=result["panels"].get("panel_count"),
-                panel_power_w=result["panels"].get("panel_power_w"),
-                total_power_kwp=result["panels"].get("total_power_kwp"),
-                estimated_daily_production_kwh=result["panels"].get("estimated_daily_production_kwh"),
-                required_area_m2=result["panels"].get("required_area_m2"),
-                battery_capacity_kwh=result["battery"].get("required_capacity_kwh"),
-                battery_capacity_ah=result["battery"].get("required_capacity_ah"),
-                battery_needed=str(result["battery"].get("battery_needed")),
-                inverter_power_kw=result["inverter"].get("recommended_power_kw"),
-                total_cost=result["cost"].get("total_cost"),
-                annual_saving=result["roi"].get("annual_saving"),
-                roi_years=result["roi"].get("roi_years"),
-                cable_section_mm2=result["cable"].get("recommended_standard_section_mm2")
-                if result.get("cable")
-                else None,
-                input_data=request.model_dump(),
-                solar_data=result.get("solar_data"),
-                panels_result=result.get("panels"),
-                battery_result=result.get("battery"),
-                inverter_result=result.get("inverter"),
-                cost_result=result.get("cost"),
-                roi_result=result.get("roi"),
-                cable_result=result.get("cable"),
-                stores_result=result.get("stores"),
-                recommendations=result.get("recommendations"),
-                assumptions=result.get("assumptions"),
-                status="completed"
-            )
+    if total_cost > budget:
 
-            self.db.add(simulation)
-            self.db.commit()
+        recommendations.append(
+            "Le budget est inférieur au coût estimé."
+        )
 
-        except Exception:
-            self.db.rollback()
+    if installation_type.lower() == "on-grid":
+
+        recommendations.append(
+            "Aucun stockage batterie prévu."
+        )
+
+    else:
+
+        recommendations.append(
+            "Stockage batterie activé."
+        )
+
+    recommendations.append(
+        "Nettoyage des panneaux conseillé tous les 2 mois."
+    )
+
+    recommendations.append(
+        "Maintenance annuelle recommandée."
+    )
+
+    # =====================================================
+    # FAISABILITÉ
+    # =====================================================
+
+    surface_ok = (
+        required_surface <= available_area
+    )
+
+    budget_ok = (
+        total_cost <= budget
+    )
+
+    production_ok = (
+        estimated_daily_production >= daily_consumption
+    )
+    coverage_rate = round(
+    (estimated_daily_production /
+     daily_consumption) * 100,
+    1
+)
+
+    ai_score = 0
+
+    if surface_ok:
+     ai_score += 35
+
+    if production_ok:
+     ai_score += 35
+
+    if orientation == "Sud":
+     ai_score += 20
+
+    if budget_ok:
+     ai_score += 10
+    else:
+     ai_score -= 10
+
+     ai_score = max(0, min(100, ai_score))
+   
+    if surface_ok and production_ok and budget_ok:
+        project_status = "Faisable"
+
+    elif surface_ok and production_ok:
+     project_status = "Techniquement faisable"
+
+    else:
+     project_status = "Non faisable"
+
+    # =====================================================
+    # JSON RESPONSE
+    # =====================================================
+    ai_comment = []
+
+    if roi_years < 5:
+     ai_comment.append(
+        "Excellent retour sur investissement."
+    )
+
+    elif roi_years < 10:
+     ai_comment.append(
+        "Projet rentable à moyen terme."
+    )
+
+    else:
+     ai_comment.append(
+        "Retour sur investissement relativement long."
+    )
+
+    if coverage_rate >= 100:
+     ai_comment.append(
+        "La production couvre totalement les besoins."
+    )
+
+    else:
+     ai_comment.append(
+        "La production ne couvre pas totalement les besoins."
+    )
+
+    if total_cost > budget:
+     ai_comment.append(
+        "Le budget disponible est insuffisant."
+    )
+     
+    return {
+
+        "location": city,
+
+        "solar_data": {
+            "irradiation": irradiation,
+            "performance_ratio": performance_ratio,
+            "orientation_factor": orientation_factor
+        },
+
+        "panels": {
+            "panel_count": panel_count,
+            "panel_brand": panel_brand,
+            "panel_model": panel_model,
+            "panel_power_w": panel_power_w,
+            "panel_area_m2": panel_area,
+            "total_power_kwp": total_power_kwp,
+            "required_surface_m2": required_surface,
+            "estimated_daily_production_kwh": estimated_daily_production,
+            "tilt_angle": tilt_angle,
+            "orientation": orientation
+        },
+
+        "battery": {
+            "battery_count": battery_count,
+            "battery_type": battery_type,
+            "battery_unit_capacity_kwh": battery_capacity_unit,
+            "required_capacity_kwh": required_capacity,
+            "autonomy_days": autonomy_days
+        },
+
+        "inverter": {
+            "inverter_model": inverter_model,
+            "recommended_power_kw": inverter_power,
+            "inverter_type": inverter_type,
+            "description": inverter_description
+        },
+
+        "installation": {
+            "roof_type": roof_type,
+            "tilt_angle": tilt_angle,
+            "orientation": orientation
+        },
+
+        "cost": {
+            "panel_unit_price": panel_price,
+            "battery_unit_price": battery_price,
+            "inverter_unit_price": inverter_cost,
+
+
+            "installation_unit_price": cost_per_kw,
+            "installation_cost_per_kw": cost_per_kw,
+            "installation_cost": installation_cost,
+
+            "panels_cost": panels_cost,
+            "battery_cost": battery_cost,
+            "inverter_cost": inverter_cost,
+            "installation_cost": installation_cost,
+            "total_cost": total_cost
+        },
+
+        "roi": {
+            "roi_years": roi_years,
+            "monthly_savings": monthly_savings,
+            "yearly_savings": yearly_savings
+        },
+
+        "feasibility": {
+            "surface_ok": surface_ok,
+            "budget_ok": budget_ok,
+            "surface_insufficient": surface_insufficient,
+            "production_ok": production_ok
+        },
+
+        "performance": {
+
+          "installed_power_kw": installed_power,
+
+           "annual_production_kwh": annual_production,
+
+            "surface_required_m2": required_surface,
+
+            "storage_capacity_kwh": total_battery_capacity,
+
+            "autonomy_days": autonomy_days,
+
+            "panel_efficiency": round(panel_efficiency * 100, 1),
+
+            "coverage_rate_percent": coverage_rate,
+           
+},
+
+"environment": {
+    "co2_saved_kg_per_year": co2_saved
+},
+"ai_analysis": {
+    "score": ai_score,
+    "comments": ai_comment
+},
+
+"project_status": project_status,
+
+        "recommendations": recommendations
+    }

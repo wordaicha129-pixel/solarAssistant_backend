@@ -1,4 +1,4 @@
-# Guide d'installation photovoltaïque
+ # Guide d'installation photovoltaïque
 
 ## Objectif
 
@@ -76,3 +76,24 @@ Avant validation, il faut vérifier :
 - coût total
 - retour sur investissement
 - recommandations de maintenance
+
+# Recommandations d'installation selon l'orientation
+
+## Orientation Sud
+
+L'orientation Sud est la meilleure orientation au Maroc.
+
+Elle permet d'obtenir la production annuelle maximale.
+
+## Orientation Sud-Est
+
+La perte de production reste faible.
+
+Le système reste très performant.
+
+## Orientation Sud-Ouest
+
+Bonne performance globale.
+
+Production légèrement
+

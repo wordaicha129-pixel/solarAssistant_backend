@@ -1,36 +1,38 @@
+# =========================================
+# backend/main.py
+# =========================================
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+
 from pydantic import BaseModel
 
-from dotenv import load_dotenv
-
-from langchain_groq import ChatGroq
-
-from langchain.chains import ConversationalRetrievalChain
-
-from langchain.memory import ConversationBufferWindowMemory
-
-from langchain.prompts import PromptTemplate
-
-from pdf.generator import generate_complete_pdf
-
-from rag.retriever import get_retriever
-
-import traceback
 import os
+from datetime import datetime
 
 # =========================================
-# LOAD ENV
+# SERVICES
 # =========================================
 
-load_dotenv()
+from app.services.calculation.calculation_service import (
+    calculate_system
+)
+
+from app.services.agent.agent_engine import (
+    process_chat
+)
+
+from pdf.generator import generate_pdf_report
 
 # =========================================
-# FASTAPI
+# APP
 # =========================================
 
-app = FastAPI()
+app = FastAPI(
+    title="Solar AI Backend",
+    version="1.0.0"
+)
 
 # =========================================
 # CORS
@@ -45,325 +47,202 @@ app.add_middleware(
 )
 
 # =========================================
-# RETRIEVER
+# INPUT MODELS
 # =========================================
 
-retriever = get_retriever()
+class SolarInput(BaseModel):
 
-# =========================================
-# LLM
-# =========================================
+    city: str
 
-llm = ChatGroq(
-    model="llama-3.1-8b-instant",
-    api_key=os.getenv("GROQ_API_KEY"),
-    temperature=0.2,
-    max_tokens=500
-)
+    daily_consumption_kwh: float
 
-# =========================================
-# MEMORY
-# =========================================
+    available_area_m2: float
+
+    budget: float
+
+    orientation: str
+
+    installation_type: str
+
+    autonomy_days: int
+
+    shade_factor: float
+
+    roof_type: str
+
+    distance_to_load_m: float
 
 
+class ChatInput(BaseModel):
 
-memory = ConversationBufferWindowMemory(
-    memory_key="chat_history",
-    return_messages=True,
-    output_key="answer",
-    k=3
-)
-
-# =========================================
-# SYSTEM PROMPT
-# =========================================
-
-SYSTEM_PROMPT = """
-Tu es Solar AI ☀️
-
-Tu es un ingénieur photovoltaïque professionnel.
-
-Tu es spécialisé uniquement dans :
-
-- panneaux solaires
-- batteries lithium LiFePO4
-- onduleurs hybrides
-- dimensionnement photovoltaïque
-- installation solaire
-- maintenance solaire
-- ROI énergétique
-- autoconsommation
-- stockage batterie
-
-Tu dois :
-
-- utiliser les documents RAG
-- utiliser la mémoire conversationnelle
-- réutiliser automatiquement les informations utilisateur
-
-Si l'utilisateur a déjà donné :
-- ville
-- consommation
-- budget
-- surface
-
-tu ne dois plus les redemander.
-
-Tu réponds :
-- clairement
-- précisément
-- sans texte inutile
-- comme un expert solaire
-
-Si hors sujet :
-"Je suis spécialisé uniquement dans les systèmes photovoltaïques."
-"""
-
-# =========================================
-# CUSTOM PROMPT
-# =========================================
-
-CUSTOM_PROMPT = PromptTemplate.from_template("""
-Tu es Solar AI ☀️
-
-Expert photovoltaïque.
-
-Utilise :
-- mémoire conversationnelle
-- documents RAG
-
-Historique :
-{chat_history}
-
-Contexte :
-{context}
-
-Question :
-{question}
-
-Réponse :
-""")
-# =========================================
-# QA CHAIN
-# =========================================
-
-qa_chain = ConversationalRetrievalChain.from_llm(
-    llm=llm,
-
-    retriever=retriever,
-
-    memory=memory,
-
-    combine_docs_chain_kwargs={
-        "prompt": CUSTOM_PROMPT
-    },
-
-    return_source_documents=False,
-
-    verbose=True
-)
-
-# =========================================
-# MODELS
-# =========================================
-
-class Question(BaseModel):
     question: str
 
 
-class SolarRequest(BaseModel):
+class PdfInput(BaseModel):
 
-    consommation: int
-    surface: int
-    budget: int
-    inclinaison: int
+    city: str
 
-    localisation: str = "Casablanca"
-    orientation: str = "Sud"
-    installation_type: str = "Avec batterie"
+    daily_consumption_kwh: float
+
+    available_area_m2: float
+
+    budget: float
+
+    orientation: str
+
+    installation_type: str
+
+    autonomy_days: int
+
+    shade_factor: float
+
+    roof_type: str
+
+    distance_to_load_m: float
+
 
 # =========================================
-# HOME
+# ROOT
 # =========================================
 
 @app.get("/")
-async def root():
+
+def root():
 
     return {
-        "message": "Solar AI Backend OK ☀️"
+        "message": "Solar AI Backend Running"
     }
 
-# =========================================
-# CHAT
-# =========================================
-
-@app.post("/chat")
-async def chat(data: Question):
-
-    try:
-
-        response = qa_chain.invoke({
-    "question": data.question
-})
-
-        return {
-            "response": response["answer"]
-        }
-
-    except Exception as e:
-
-        traceback.print_exc()
-
-        return {
-            "response": str(e)
-        }
 
 # =========================================
-# CALCULATE
+# CALCULATE ROUTE
 # =========================================
 
 @app.post("/calculate")
-async def calculate(data: SolarRequest):
 
-    try:
+def calculate(data: SolarInput):
 
-        # =====================================
-        # CALCULS RÉELS
-        # =====================================
+    result = calculate_system(data)
 
-        panneaux = round(data.consommation / 1.5)
+    return result
 
-        puissance = round(panneaux * 0.4, 1)
-
-        batterie = round(data.consommation * 1.5)
-
-        onduleur = round(puissance * 1.2, 1)
-
-        production = round(panneaux * 1.65, 1)
-
-        roi = round((data.budget / 2000) + 3)
-
-        return {
-
-            "panneaux": panneaux,
-
-            "power": f"{puissance} kWc",
-
-            "battery": f"{batterie} kWh",
-
-            "inverter": f"{onduleur} kVA",
-
-            "production": f"{production} kWh/j",
-
-            "roi": f"{roi} ans",
-
-            "coverage": "100%"
-        }
-
-    except Exception as e:
-
-        traceback.print_exc()
-
-        return {
-            "response": str(e)
-        }
 
 # =========================================
-# DISCUSSION
+# CHAT ROUTE
 # =========================================
 
-@app.post("/discussion")
-async def discussion(data: SolarRequest):
+@app.post("/chat")
 
-    try:
+def chat(data: ChatInput):
 
-        # =====================================
-        # CALCUL PYTHON
-        # =====================================
+    response = process_chat(data.question)
 
-        panneaux = round(data.consommation / 1.5)
+    return {
+        "response": response
+    }
 
-        puissance = round(panneaux * 0.4, 1)
-
-        batterie = round(data.consommation * 1.5)
-
-        onduleur = round(puissance * 1.2, 1)
-
-        production = round(panneaux * 1.65, 1)
-
-        roi = round((data.budget / 2000) + 3)
-
-        # =====================================
-        # QUESTION
-        # =====================================
-
-        question = f"""
-Utilisateur :
-
-- localisation : {data.localisation}
-- consommation : {data.consommation} kWh/j
-- surface : {data.surface} m²
-- budget : {data.budget} €
-- inclinaison : {data.inclinaison}°
-- orientation : {data.orientation}
-
-Résultats calculés :
-
-- panneaux : {panneaux}
-- puissance : {puissance} kWc
-- batterie : {batterie} kWh
-- onduleur : {onduleur} kVA
-- production : {production} kWh/j
-- ROI : {roi} ans
-
-Explique l'installation professionnellement.
-Donne :
-- conseils
-- optimisation
-- batterie recommandée
-- type onduleur
-- maintenance
-"""
-
-        response = qa_chain.invoke({
-    "question": question
-})
-        return {
-            "response": response["answer"]
-        }
-
-    except Exception as e:
-
-        traceback.print_exc()
-
-        return {
-            "response": str(e)
-        }
 
 # =========================================
-# PDF
+# PDF GENERATION ROUTE
 # =========================================
 
 @app.post("/generate-pdf")
-async def generate_pdf(data: dict):
+
+def generate_pdf(data: PdfInput):
 
     try:
 
-        pdf_path = generate_complete_pdf(
-            data,
-            "rapport_solaire.pdf"
+        # =====================================
+        # CALCUL COMPLET
+        # =====================================
+
+        result = calculate_system(data)
+
+        # =====================================
+        # DOSSIER PDF
+        # =====================================
+
+        output_dir = "generated_reports"
+
+        os.makedirs(output_dir, exist_ok=True)
+
+        # =====================================
+        # NOM PDF
+        # =====================================
+
+        timestamp = datetime.now().strftime(
+            "%Y%m%d_%H%M%S"
         )
 
-        return FileResponse(
-            pdf_path,
-            media_type="application/pdf",
-            filename="rapport_solaire.pdf"
+        pdf_filename = (
+            f"rapport_solaire_{timestamp}.pdf"
         )
+
+        pdf_path = os.path.join(
+            output_dir,
+            pdf_filename
+        )
+
+        # =====================================
+        # GENERATE PDF
+        # =====================================
+
+        generate_pdf_report(
+
+            filename=pdf_path,
+
+            user_data=data.model_dump(),
+
+            results=result
+
+        )
+
+        # =====================================
+        # RESPONSE
+        # =====================================
+
+        return {
+
+            "message":
+                "PDF generated successfully",
+
+            "pdf_url":
+                f"/download-pdf/{pdf_filename}"
+
+        }
 
     except Exception as e:
-
-        traceback.print_exc()
 
         return {
             "error": str(e)
         }
+
+
+# =========================================
+# DOWNLOAD PDF ROUTE
+# =========================================
+
+@app.get("/download-pdf/{file_name}")
+
+def download_pdf(file_name: str):
+
+    pdf_path = os.path.join(
+        "generated_reports",
+        file_name
+    )
+
+    if not os.path.exists(pdf_path):
+
+        return {
+            "error": "File not found"
+        }
+
+    return FileResponse(
+
+        path=pdf_path,
+
+        media_type="application/pdf",
+
+        
+
+    )
